@@ -1,0 +1,29 @@
+--- a/fs/ext4/migrate.c
++++ b/fs/ext4/migrate.c
+@@ -8,6 +8,7 @@
+ #include <linux/slab.h>
+ #include "ext4_jbd2.h"
+ #include "ext4_extents.h"
++#include <linux/error-injection.h>
+ 
+ /*
+  * The contiguous blocks details which can be
+@@ -176,7 +177,7 @@
+ 
+ }
+ 
+-static int free_dind_blocks(handle_t *handle,
++static noinline int free_dind_blocks(handle_t *handle,
+ 				struct inode *inode, __le32 i_data)
+ {
+ 	int i;
+@@ -217,6 +218,9 @@
+ 	return 0;
+ }
+ 
++/* Test only: lets fail_function make this fail like a read error. */
++ALLOW_ERROR_INJECTION(free_dind_blocks, ERRNO);
++
+ static int free_tind_blocks(handle_t *handle,
+ 				struct inode *inode, __le32 i_data)
+ {

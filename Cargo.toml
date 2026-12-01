@@ -1,0 +1,54 @@
+[package]
+name = "pocket-bugfinder"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "A fleet of LLM bug hunters on a git repository, each in its own pocket sandbox with a C compiler"
+build = "build.rs"
+
+[dependencies]
+base64 = "0.22.1"
+futures-channel = "0.3.34"
+pocket-abi = { git = "https://github.com/undrgrnd-labs/pocket", rev = "d1a8d2444281fe7c6b334bc15867981d2482d6a9" }
+pocket-http = { git = "https://github.com/undrgrnd-labs/pocket", rev = "d1a8d2444281fe7c6b334bc15867981d2482d6a9" }
+pocket-sandbox = { git = "https://github.com/undrgrnd-labs/pocket", rev = "d1a8d2444281fe7c6b334bc15867981d2482d6a9" }
+pocket-vfs = { git = "https://github.com/undrgrnd-labs/pocket", rev = "d1a8d2444281fe7c6b334bc15867981d2482d6a9" }
+pocket-wasi = { git = "https://github.com/undrgrnd-labs/pocket", rev = "d1a8d2444281fe7c6b334bc15867981d2482d6a9" }
+pocket-wasmtime = { git = "https://github.com/undrgrnd-labs/pocket", rev = "d1a8d2444281fe7c6b334bc15867981d2482d6a9" }
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+sha1 = "0.10.6"
+sha2 = "0.11.1"
+tempfile = "3.23.0"
+walrus = "0.28.0"
+
+
+[lints.rust]
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+strip = "symbols"
+
+# Compiling guest Wasm with an unoptimized Cranelift takes tens of seconds;
+# optimizing just the compiler keeps debug builds of this crate fast to run.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+
+[profile.dev.package.wasmtime-internal-cranelift]
+opt-level = 3
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 3

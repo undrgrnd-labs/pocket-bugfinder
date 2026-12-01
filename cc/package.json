@@ -1,0 +1,8 @@
+{
+  "name": "pocket-cc",
+  "private": true,
+  "description": "Builds bin/cc from cc.ts; see build-script.sh",
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

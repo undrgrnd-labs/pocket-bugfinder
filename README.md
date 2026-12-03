@@ -22,7 +22,19 @@ You need Rust (the toolchain in `rust-toolchain.toml`), `git`, Binaryen's
 
 ```sh
 scripts/make-sample.sh /tmp/textkit
-cargo run --release -- /tmp/textkit "Figure out why it can't reverse the strings"
+cargo run --release -- --repo /tmp/textkit --task "Figure out why it can't reverse the strings"
+```
+
+`--repo` takes a local repository's path, or `git:<url>` to fetch one. Only
+the commit you hunt on is fetched, into a cache under `~/.cache/pocket-bugfinder`
+(or `$XDG_CACHE_HOME`), and the hunters' commits land there. `--folder`, as
+many times as you like, deals the source files under those directories out
+to the hunters, so they spread out instead of all starting at the top:
+
+```sh
+cargo run --release -- --repo git:https://github.com/owner/project \
+  --folder src/parser/ --folder src/lexer/ --agents 6 \
+  --task "Find the crash on deeply nested input and fix it"
 ```
 
 `scripts/fetch-linux.sh <dir>` makes a small repository of Linux's ext4, jbd2
@@ -30,8 +42,12 @@ and block layer to audit:
 
 ```sh
 scripts/fetch-linux.sh /tmp/linux-ext4
-cargo run --release -- /tmp/linux-ext4 --prompt-file prompt.md --audit --agents 10 --spread fs/ext4
+cargo run --release -- --repo /tmp/linux-ext4 --task-file prompt.md --audit --agents 10 --folder fs/ext4
 ```
+
+To use a model server other than OpenRouter, give `--endpoint` its OpenAI-compatible
+chat completions URL and `--model` its model name, with its key in
+`BUGFINDER_API_KEY`.
 
 Each run writes to `runs/bugfinder-<id>/`: every hunter's readable log,
 full trace and conversation, the board, `results.json`, the patches,

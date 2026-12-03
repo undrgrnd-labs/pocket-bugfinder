@@ -130,3 +130,62 @@ fn a_hunters_tree_becomes_a_commit_on_the_base() {
   );
   assert_eq!(git(dir, &["status", "--porcelain"]), "");
 }
+
+#[test]
+fn a_fetched_repository_is_one_commit_in_a_bare_cache() {
+  let scratch = tempfile::tempdir().expect("tempdir");
+  let upstream = scratch.path().join("upstream");
+  repository(&upstream);
+  let head = git(&upstream, &["rev-parse", "HEAD"]).trim().to_owned();
+  let url = upstream.to_str().expect("utf-8 path");
+  let cache = scratch.path().join("cache/upstream.git");
+
+  let (repo, commit) = Repo::fetch(&cache, url, "HEAD").expect("fetch");
+  assert_eq!(commit, head);
+  assert_eq!(
+    git(&cache, &["rev-parse", "--is-bare-repository"]).trim(),
+    "true"
+  );
+  // Just the one commit, no history.
+  assert_eq!(
+    git(&cache, &["rev-parse", "--is-shallow-repository"]).trim(),
+    "true"
+  );
+
+  // A hunter's commit lands in the cache, on top of the fetched one.
+  let base = Base::load(&repo, &commit).expect("load");
+  let tree = base.checkout().expect("checkout");
+  let a = node(&tree, "a.txt");
+  tree
+    .write(a, 0, b"changed\n".to_vec())
+    .wait()
+    .expect("write");
+  let fixed = base
+    .commit(&tree, "fix")
+    .expect("commit")
+    .expect("a change");
+  assert_eq!(
+    git(&cache, &["rev-parse", &format!("{fixed}^")]).trim(),
+    head
+  );
+
+  // Fetching again reuses the cache and finds a new commit by branch name.
+  std::fs::write(upstream.join("a.txt"), "beta\n").expect("write");
+  git(
+    &upstream,
+    &[
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@example.invalid",
+      "commit",
+      "-qam",
+      "next",
+    ],
+  );
+  let next = git(&upstream, &["rev-parse", "HEAD"]).trim().to_owned();
+  let (_, commit) = Repo::fetch(&cache, url, "main").expect("fetch again");
+  assert_eq!(commit, next);
+
+  assert!(Repo::fetch(&cache, url, "no-such-branch").is_err());
+}

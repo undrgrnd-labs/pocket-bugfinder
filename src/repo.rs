@@ -65,6 +65,58 @@ impl Repo {
     &self.dir
   }
 
+  /// Fetches `reference` (a branch, tag, commit or `HEAD`) from `url` into a
+  /// bare repository at `dir`, making it first if it isn't there, and returns
+  /// that repository and the commit. Only that commit comes, without its
+  /// history: a hunt needs the one tree. Fetching into the same `dir` again
+  /// reuses the objects it already has.
+  pub fn fetch(dir: &Path, url: &str, reference: &str) -> SysResult<(Self, String)> {
+    if !dir.join("HEAD").exists() {
+      std::fs::create_dir_all(dir).map_err(|error| failed("making the cache", error))?;
+      let init = Command::new("git")
+        .args(["init", "--bare", "--quiet"])
+        .arg(dir)
+        .output()
+        .map_err(|error| failed("running git init", error))?;
+      if !init.status.success() {
+        return Err(failed(
+          "git init",
+          String::from_utf8_lossy(&init.stderr).trim(),
+        ));
+      }
+    }
+    let repo = Self::open(dir)?;
+    // `--depth` needs a URL: a plain path would fetch the whole history.
+    let url = if Path::new(url).is_dir() {
+      let path = Path::new(url)
+        .canonicalize()
+        .map_err(|error| failed(url, error))?;
+      format!("file://{}", path.display())
+    } else {
+      url.to_owned()
+    };
+    repo
+      .git(
+        &[
+          "fetch",
+          "--quiet",
+          "--depth",
+          "1",
+          "--no-tags",
+          &url,
+          reference,
+        ],
+        None,
+      )
+      .map_err(|error| failed(&format!("fetching {reference} from {url}"), error))?;
+    let commit = repo
+      .resolve("FETCH_HEAD")?
+      .ok_or_else(|| SysError::invalid(format!("{url} has no commit {reference}")))?;
+    // Keep it from git's garbage collector between hunts.
+    repo.git(&["update-ref", "refs/bugfinder/fetched", &commit], None)?;
+    Ok((repo, commit))
+  }
+
   /// The commit `reference` names, such as `HEAD` or `refs/heads/main`, or
   /// `None` if it names none.
   pub fn resolve(&self, reference: &str) -> SysResult<Option<String>> {

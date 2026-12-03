@@ -327,9 +327,23 @@ pub fn findings(board: &Board) -> String {
   out
 }
 
-/// Deals the C files under `dirs` (at `reference`) out to `agents` hunters,
-/// biggest first, so each starts somewhere different: a hunter gets one or
-/// more files, and if there are fewer files than hunters, files are shared.
+/// Whether `path` looks like source code worth starting from, by its
+/// extension.
+fn is_source(path: &str) -> bool {
+  const EXTENSIONS: &[&str] = &[
+    "c", "h", "cc", "cpp", "cxx", "hh", "hpp", "rs", "go", "py", "js", "mjs", "ts",
+    "tsx", "jsx", "java", "kt", "swift", "rb", "php", "cs", "m", "mm", "scala", "zig",
+    "sh",
+  ];
+  path.rsplit_once('.').is_some_and(|(stem, extension)| {
+    !stem.ends_with('/') && EXTENSIONS.contains(&extension)
+  })
+}
+
+/// Deals the source files under `dirs` (at `reference`) out to `agents`
+/// hunters, biggest first, so each starts somewhere different: a hunter gets
+/// one or more files, and if there are fewer files than hunters, files are
+/// shared.
 pub fn spread(
   repo: &Path,
   reference: &str,
@@ -339,7 +353,7 @@ pub fn spread(
   let mut files: Vec<(u64, String)> = Repo::open(repo)?
     .files(reference, dirs)?
     .into_iter()
-    .filter(|(path, _)| path.ends_with(".c"))
+    .filter(|(path, _)| is_source(path))
     .map(|(path, (_, size))| (size, path))
     .collect();
   if files.is_empty() || agents == 0 {
@@ -364,6 +378,23 @@ pub fn spread(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn source_files_are_known_by_extension() {
+    for path in [
+      "src/a.c",
+      "include/a.h",
+      "lib.rs",
+      "pkg/x.go",
+      "app/main.py",
+      "web/app.tsx",
+    ] {
+      assert!(is_source(path), "{path}");
+    }
+    for path in ["README.md", "Makefile", "logo.png", "src/.c", "data.json"] {
+      assert!(!is_source(path), "{path}");
+    }
+  }
 
   #[test]
   fn findings_rank_by_reviews() {

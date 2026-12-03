@@ -1,20 +1,30 @@
-//! `pocket-bugfinder <repo> "<what's wrong>" [flags]` sends a fleet of hunters
-//! after a bug; `pocket-bugfinder watch <run-dir>` watches one.
+//! `pocket-bugfinder --repo <repo> --task "<what to do>" [flags]` sends a
+//! fleet of hunters after a bug; `pocket-bugfinder watch <run-dir>` watches
+//! one.
 //!
-//! Hunt flags: `--agents N` (default 3), `--model` (default
-//! `deepseek/deepseek-v4-flash`), `--turns` (default 30), `--ref` (default
-//! `HEAD`), `--audit` (file and review findings instead of proving a fix:
-//! for code that can't be built here, like a kernel), `--spread dirs` (deal
-//! the `.c` files under these comma-separated directories out to the hunters
-//! as starting points), `--prompt-file f` (the prompt from a file, instead
-//! of the second argument), `--quiet` (don't print the hunters' talk and the
+//! `--repo` is a local repository's path, or `git:<url>` for one to fetch:
+//! `git:https://github.com/owner/name`, say. A fetched repository is kept in
+//! a cache (`$XDG_CACHE_HOME/pocket-bugfinder`, or `~/.cache`), so the next
+//! hunt on it fetches only what changed, and the hunters' commits land there.
+//! `--task` is the bug report or the job; `--task-file f` reads it from a
+//! file instead. `--folder dir` (as many as you like) deals the source files
+//! under those directories out to the hunters as starting points, so they
+//! spread out instead of all starting at the top.
+//!
+//! The other hunt flags: `--agents N` (default 3), `--model` (default
+//! `deepseek/deepseek-v4-flash`), `--turns` (default 30), `--ref` (the
+//! branch, tag or commit to start from; default `HEAD`), `--audit` (file and
+//! review findings instead of proving a fix: for code that can't be built
+//! here, like a kernel), `--quiet` (don't print the hunters' talk and the
 //! board as it happens; `stream.log` in the run directory still has it),
 //! `--providers a,b` (OpenRouter endpoints to try first, in order; default
 //! DeepInfra's fp8 flex tier, then its standard fp8 tier; `any` lets OpenRouter
 //! choose), `--quant q` (only endpoints serving this quantization, as a
-//! fallback too; default `fp8`; `any` for no limit), `--tui` (watch the hunt
-//! in a full-screen terminal view as it runs, instead of its talk scrolling
-//! past; the summary prints when you quit it).
+//! fallback too; default `fp8`; `any` for no limit), `--endpoint url` (send
+//! the model calls to another OpenAI-compatible chat completions URL instead
+//! of OpenRouter's; `--providers` and `--quant` don't apply there), `--tui`
+//! (watch the hunt in a full-screen terminal view as it runs, instead of its
+//! talk scrolling past; the summary prints when you quit it).
 //!
 //! `watch <run-dir> [--speed N] [--from-start]` opens the same view on a run
 //! directory: live, if that hunt is still running (in another terminal, say),
@@ -23,28 +33,27 @@
 //! draws with ASCII marks and 16 colours, since the console font has little
 //! beyond box drawing; `--console` or `--rich` overrides that.
 //!
-//! `--endpoint url` sends the hunters' model calls to another OpenAI-compatible
-//! chat completions URL instead of OpenRouter's; `--providers` and `--quant`
-//! don't apply there, and its key comes from BUGFINDER_API_KEY.
-//!
 //! A hunt needs OPENROUTER_API_KEY (or BUGFINDER_API_KEY with `--endpoint`),
-//! in the environment or a `.env` in this directory or above, and `git` and Binaryen's `wasm-opt` on `PATH`. See
-//! `src/lib.rs` for what a hunt does, and `scripts/make-sample.sh` and
-//! `scripts/fetch-linux.sh` for repositories to try it on.
+//! in the environment or a `.env` in this directory or above, and `git` and
+//! Binaryen's `wasm-opt` on `PATH`. See `src/lib.rs` for what a hunt does, and
+//! `scripts/make-sample.sh` and `scripts/fetch-linux.sh` for repositories to
+//! try it on.
 
 use std::path::{Path, PathBuf};
 use std::process::exit;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pocket_abi::SysError;
+use pocket_bugfinder::repo::Repo;
 use pocket_bugfinder::watch::{Meta, ui};
 use pocket_bugfinder::{Hunt, Hunter, Mode, run, spread};
 use pocket_sandbox::FetchRequest;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 const OPENROUTER: &str = "https://openrouter.ai/api/v1/chat/completions";
-const USAGE: &str = "usage: pocket-bugfinder <repo> \"<what's wrong>\" \
-                     [--agents N] [--model M] [--turns N] [--ref R] [--audit] [--spread dirs] [--prompt-file f] [--quiet] [--providers a,b|any] [--quant q|any] [--endpoint url] [--tui] [--console|--rich]\n       \
+const USAGE: &str = "usage: pocket-bugfinder --repo <path|git:url> --task \"<what to do>\" \
+                     [--folder dir]... [--task-file f] [--agents N] [--model M] [--turns N] [--ref R] [--audit] [--quiet] [--providers a,b|any] [--quant q|any] [--endpoint url] [--tui] [--console|--rich]\n       \
                      pocket-bugfinder watch <run-dir> [--speed N] [--from-start] [--console|--rich]";
 
 fn usage(problem: impl std::fmt::Display) -> ! {
@@ -54,14 +63,15 @@ fn usage(problem: impl std::fmt::Display) -> ! {
 
 /// What the command line asks for, for a hunt.
 struct Args {
+  /// A path, or `git:<url>`.
   repo: String,
-  prompt: String,
+  task: String,
   agents: usize,
   model: String,
   turns: usize,
   reference: String,
   mode: Mode,
-  spread: Vec<String>,
+  folders: Vec<String>,
   live: bool,
   /// OpenRouter endpoints to try first, or `any`.
   providers: String,
@@ -75,16 +85,15 @@ struct Args {
 
 impl Args {
   fn parse(args: impl Iterator<Item = String>) -> Self {
-    let mut positional = Vec::new();
     let mut parsed = Self {
       repo: String::new(),
-      prompt: String::new(),
+      task: String::new(),
       agents: 3,
       model: "deepseek/deepseek-v4-flash".to_owned(),
       turns: 30,
       reference: "HEAD".to_owned(),
       mode: Mode::Fix,
-      spread: Vec::new(),
+      folders: Vec::new(),
       live: true,
       // The cheapest fp8 endpoint (best-effort tier: about twice the latency
       // of the standard one), then the standard one, then any other fp8.
@@ -114,25 +123,30 @@ impl Args {
         "--providers" => parsed.providers = value(),
         "--quant" => parsed.quant = value(),
         "--endpoint" => parsed.endpoint = value(),
-        "--prompt-file" => {
+        "--repo" => parsed.repo = value(),
+        "--task" => parsed.task = value(),
+        "--task-file" => {
           let path = value();
-          let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|error| usage(format!("--prompt-file {path}: {error}")));
-          positional.push(text);
+          parsed.task = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| usage(format!("--task-file {path}: {error}")));
         }
-        "--spread" => parsed.spread = value().split(',').map(str::to_owned).collect(),
+        "--folder" => {
+          let folder = value();
+          let folder = folder.trim_start_matches("./").trim_end_matches('/');
+          parsed.folders.push(folder.to_owned());
+        }
         flag if flag.starts_with("--") => usage(format!("unknown flag {flag}")),
-        _ => positional.push(arg),
+        _ => usage(format!(
+          "unexpected {arg}: the repository is --repo, the task --task"
+        )),
       }
     }
-    // The repository comes first even when --prompt-file came before it.
-    if positional.len() == 2 && Path::new(&positional[1]).is_dir() {
-      positional.swap(0, 1);
+    if parsed.repo.is_empty() {
+      usage("need --repo");
     }
-    let [repo, prompt] = <[String; 2]>::try_from(positional)
-      .unwrap_or_else(|_| usage("need <repo> and a prompt"));
-    parsed.repo = repo;
-    parsed.prompt = prompt;
+    if parsed.task.trim().is_empty() {
+      usage("need --task (or --task-file)");
+    }
     parsed
   }
 
@@ -288,21 +302,27 @@ fn main() {
     .map(|elapsed| elapsed.as_secs())
     .unwrap_or_default()
     .to_string();
-  let repo = PathBuf::from(&args.repo)
-    .canonicalize()
-    .unwrap_or_else(|error| usage(format!("{}: {error}", args.repo)));
-  let focus = if args.spread.is_empty() {
+  let (repo, base) = checkout(&args.repo, &args.reference);
+  let focus = if args.folders.is_empty() {
     Vec::new()
   } else {
-    spread(&repo, &args.reference, &args.spread, args.agents)
-      .unwrap_or_else(|error| usage(format!("--spread: {error}")))
+    let focus = spread(&repo, &base, &args.folders, args.agents)
+      .unwrap_or_else(|error| usage(format!("--folder: {error}")));
+    if focus.is_empty() {
+      usage(format!(
+        "--folder: no source files under {} at {}",
+        args.folders.join(", "),
+        args.reference
+      ));
+    }
+    focus
   };
   let hunt = Hunt {
     mode: args.mode,
     focus,
     repo,
-    reference: args.reference.clone(),
-    prompt: args.prompt.clone(),
+    reference: base,
+    prompt: args.task.clone(),
     agents: args.agents,
     max_turns: args.turns,
     // The view has the talk; printing it too would scribble over the view.
@@ -390,6 +410,64 @@ fn main() {
     began.elapsed().as_secs_f64(),
     hunt.run_dir.display()
   );
+}
+
+/// The repository `spec` names (a path, or `git:<url>` to fetch into the
+/// cache) and the commit `reference` is in it.
+fn checkout(spec: &str, reference: &str) -> (PathBuf, String) {
+  if let Some(url) = spec.strip_prefix("git:") {
+    let dir = cache().join(cache_name(url));
+    eprintln!("Fetching {reference} from {url} into {}", dir.display());
+    let (repo, commit) = Repo::fetch(&dir, url, reference)
+      .unwrap_or_else(|error| usage(format!("--repo {spec}: {error}")));
+    return (repo.dir().to_owned(), commit);
+  }
+  let dir = Path::new(spec)
+    .canonicalize()
+    .unwrap_or_else(|error| usage(format!("--repo {spec}: {error}")));
+  let commit = Repo::open(&dir)
+    .and_then(|repo| repo.resolve(reference))
+    .unwrap_or_else(|error| usage(format!("--repo {spec}: {error}")))
+    .unwrap_or_else(|| usage(format!("--repo {spec}: no commit {reference}")));
+  (dir, commit)
+}
+
+/// Where fetched repositories are kept.
+fn cache() -> PathBuf {
+  let base = std::env::var_os("XDG_CACHE_HOME")
+    .filter(|dir| !dir.is_empty())
+    .map(PathBuf::from)
+    .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".cache")))
+    .unwrap_or_else(std::env::temp_dir);
+  base.join("pocket-bugfinder")
+}
+
+/// A directory name for `url`'s cache: its last part, readable, and a hash,
+/// so two repositories with the same name don't share one.
+fn cache_name(url: &str) -> String {
+  let last = url
+    .trim_end_matches('/')
+    .rsplit(['/', ':'])
+    .next()
+    .unwrap_or_default()
+    .trim_end_matches(".git");
+  let readable: String = last
+    .chars()
+    .map(|c| {
+      if c.is_ascii_alphanumeric() || "-_.".contains(c) {
+        c
+      } else {
+        '_'
+      }
+    })
+    .take(40)
+    .collect();
+  let digest = Sha256::digest(url.as_bytes());
+  let hash: String = digest[..6]
+    .iter()
+    .map(|byte| format!("{byte:02x}"))
+    .collect();
+  format!("{readable}-{hash}.git")
 }
 
 /// Prints what `hunter` came back with.

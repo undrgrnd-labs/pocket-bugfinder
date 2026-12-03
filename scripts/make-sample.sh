@@ -3,7 +3,7 @@
 # bug finder:
 #
 #   scripts/make-sample.sh /tmp/textkit
-#   cargo run --release -- /tmp/textkit "Figure out why it can't reverse the strings"
+#   cargo run --release -- --repo /tmp/textkit --task "Figure out why it can't reverse the strings"
 set -eu
 
 if [ $# -ne 1 ]; then

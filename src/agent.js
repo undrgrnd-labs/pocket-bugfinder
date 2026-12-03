@@ -413,7 +413,13 @@ const TOOLS = {
       const original = check(input.check);
       for (const [path, after] of edited) fs.writeFileSync(path, after);
       if (original.ok) {
-        return `rejected: the check also passes with your edits undone, so it doesn't show the bug:\n${original.text}`;
+        // That run left whatever it built from the unfixed tree in scratch;
+        // build again, so what the hunter runs next has its fix in it.
+        check(input.check);
+        return (
+          `rejected: the check also passes with your edits undone, so it doesn't show the bug:\n${original.text}\n` +
+          `(Your edits are back, and the check ran again on them, so what it built is from your fixed tree.)`
+        );
       }
       verified = { ...input, files: [...originals.keys()].map(shown), before: original.text, after: fixed.text };
       return "accepted";

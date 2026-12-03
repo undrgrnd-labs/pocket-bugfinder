@@ -337,6 +337,70 @@ fn a_scripted_hunter_finds_fixes_and_proves_the_bug() {
 }
 
 #[test]
+fn a_rejected_report_leaves_builds_from_the_fixed_tree() {
+  let scratch = tempfile::tempdir().expect("tempdir");
+  let repo = scratch.path().join("textkit");
+  sample_repo(&repo);
+
+  // A check that passes either way: the program exits 0 whatever it prints.
+  // Unfixed, "ab c" comes out "c ba"; fixed, "c ab".
+  let build = json!({ "argv": ["cc", "-I", "include", "-o", "/workspace/scratch/textkit",
+                               "src/main.c", "src/words.c", "src/intervals.c"] });
+  let reverse = json!({ "argv": ["/workspace/scratch/textkit", "reverse", "ab", "c"] });
+  let script = vec![
+    calls(&[(
+      "edit_file",
+      json!({
+        "path": "src/words.c",
+        "old_text": "      start = i + 1;\n    }\n  }\n",
+        "new_text": "      start = i + 1;\n    }\n  }\n  reverse_range(s, start, n - 1);\n",
+      }),
+    )]),
+    calls(&[(
+      "report",
+      json!({ "summary": "s", "root_cause": "r", "check": [build, reverse.clone()] }),
+    )]),
+    // Without building again, the program it runs must be its fix.
+    calls(&[("run", reverse)]),
+  ];
+  let network = Scripted::new(script);
+  let hunt = Hunt {
+    mode: Mode::Fix,
+    focus: Vec::new(),
+    repo,
+    reference: "HEAD".to_owned(),
+    prompt: "Figure out why it can't reverse the strings".to_owned(),
+    agents: 1,
+    live: false,
+    max_turns: 10,
+    run_dir: scratch.path().join("run"),
+    run_id: "test".to_owned(),
+  };
+  let hunters = run(&hunt, |_| network.clone()).expect("hunt");
+  assert!(!hunters[0].verified(), "result: {}", hunters[0].result);
+
+  let requests = network.requests.lock().expect("lock");
+  let tool_results: Vec<String> = requests.last().expect("requests")["messages"]
+    .as_array()
+    .expect("messages")
+    .iter()
+    .filter(|message| message["role"] == "tool")
+    .map(|message| message["content"].as_str().unwrap_or("").to_owned())
+    .collect();
+  assert!(
+    tool_results[1].starts_with("rejected: the check also passes")
+      && tool_results[1].contains("stdout:\nc ba\n"),
+    "report: {}",
+    tool_results[1]
+  );
+  assert!(
+    tool_results[2].contains("stdout:\nc ab\n"),
+    "run: {}",
+    tool_results[2]
+  );
+}
+
+#[test]
 fn a_hunter_sees_what_another_posted_between_turns() {
   let scratch = tempfile::tempdir().expect("tempdir");
   let repo = scratch.path().join("textkit");
@@ -527,7 +591,7 @@ fn a_looping_reply_is_collapsed_and_the_model_told_to_stop() {
     prompt: "Find a lockup.".to_owned(),
     agents: 1,
     live: false,
-    max_turns: 3,
+    max_turns: 10,
     run_dir: scratch.path().join("run"),
     run_id: "loop".to_owned(),
   };

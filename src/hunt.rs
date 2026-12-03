@@ -137,6 +137,7 @@ pub fn run<N: Network + 'static>(
     };
     let config = json!({
       "max_turns": hunt.max_turns,
+      "agents": hunt.agents,
       "mode": hunt.mode.name(),
       "focus": focus,
     });

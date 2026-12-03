@@ -401,6 +401,70 @@ fn a_rejected_report_leaves_builds_from_the_fixed_tree() {
 }
 
 #[test]
+fn auditors_are_told_as_their_turns_run_out() {
+  let scratch = tempfile::tempdir().expect("tempdir");
+  let repo = scratch.path().join("textkit");
+  sample_repo(&repo);
+
+  // Hunters that only ever read, each with a script of its own.
+  let networks: Vec<Scripted> = (0..3)
+    .map(|_| {
+      Scripted::new(
+        (0..20)
+          .map(|_| calls(&[("read_file", json!({ "path": "src/words.c" }))]))
+          .collect(),
+      )
+    })
+    .collect();
+  let hunt = Hunt {
+    mode: Mode::Audit,
+    focus: Vec::new(),
+    repo,
+    reference: "HEAD".to_owned(),
+    prompt: "Find a bug".to_owned(),
+    agents: 3,
+    live: false,
+    max_turns: 20,
+    run_dir: scratch.path().join("run"),
+    run_id: "test".to_owned(),
+  };
+  run(&hunt, |id| networks[id].clone()).expect("hunt");
+
+  let requests = networks[0].requests.lock().expect("lock");
+  let messages = requests.last().expect("requests")["messages"]
+    .as_array()
+    .expect("messages")
+    .clone();
+  assert!(
+    messages[0]["content"]
+      .as_str()
+      .expect("system")
+      .contains("2 other hunters audit the same code"),
+    "{}",
+    messages[0]["content"]
+  );
+  // Which turn each note came after: its count of assistant replies so far.
+  let after = |needle: &str| -> Vec<usize> {
+    let mut replies = 0;
+    let mut turns = Vec::new();
+    for message in &messages {
+      if message["role"] == "assistant" {
+        replies += 1;
+      } else if message["role"] == "user"
+        && message["content"]
+          .as_str()
+          .is_some_and(|text| text.starts_with(needle))
+      {
+        turns.push(replies);
+      }
+    }
+    turns
+  };
+  assert_eq!(after("Halfway: 10 turns left."), vec![10]);
+  assert_eq!(after("5 turns left."), vec![15]);
+}
+
+#[test]
 fn a_hunter_sees_what_another_posted_between_turns() {
   let scratch = tempfile::tempdir().expect("tempdir");
   let repo = scratch.path().join("textkit");

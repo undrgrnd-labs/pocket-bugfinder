@@ -503,6 +503,39 @@ const tools = Object.entries(TOOLS).map(([name, tool]) => ({
   },
 }));
 
+// How the prompt names the others, by how many hunters there are.
+const others = (() => {
+  const count = (config.agents ?? 1) - 1;
+  if (count <= 0) return "No other hunters";
+  return count === 1 ? "One other hunter" : `${count} other hunters`;
+})();
+
+// What a hunter is told at points in its turn budget, by turns left.
+function budgetNote(left) {
+  const total = config.max_turns;
+  if (AUDIT) {
+    if (left === Math.floor(total / 2) && total >= 20) {
+      return (
+        `Halfway: ${left} turns left. If you have a suspect, stop reading around it and decide: ` +
+        `file it with report_finding (low or medium confidence is fine if the scenario is concrete) ` +
+        `or post it as a lead with post_note. Then pick the next one.`
+      );
+    }
+    if (left === Math.min(10, Math.floor(total / 4)) && total >= 12) {
+      return (
+        `${left} turns left. Don't start anything new. File what you have now with report_finding ` +
+        `(say how sure you are in confidence), post leads you couldn't finish with post_note, ` +
+        `then call finish with your notes. A hunt that ends with nothing filed loses everything you read.`
+      );
+    }
+    return null;
+  }
+  if (left === Math.min(5, Math.floor(total / 4)) && total >= 8) {
+    return `${left} turns left. Get your fix in and call report with a check that fails before it and passes after.`;
+  }
+  return null;
+}
+
 const AUDIT_SYSTEM = `You are an expert reviewer auditing a C code base at ${REPO} in a sandbox.
 You've been asked to find a real defect. This code can't be built or run here (it needs its own
 headers and toolchain), so you work from the source: list_files, grep and read_file. You can still
@@ -511,12 +544,14 @@ state machine you've modelled.
 Be rigorous. Most suspicious-looking code is correct: before you file, find the callers, the locks
 held, the flags checked and the error paths, and try to prove yourself wrong. File only defects with
 a concrete triggering scenario (report_finding); a vague "might" is not a finding.
-About 30 other hunters audit the same code, each starting from a different area. Post useful leads
+${others} audit the same code, each starting from a different area. Post useful leads
 with post_note. Their findings are shown to you as they're filed: check them against the code and
 judge them with review_finding. A careful refutation is as valuable as a finding.
 People are watching the hunt live: call checkpoint with a one-line headline whenever your focus
 changes (looking at a new area, a new idea, testing it, confirmed, refuted, stuck).
-You have ${config.max_turns} turns; call finish when you're done.`;
+You have ${config.max_turns} turns, and reading costs them fast: don't spend them all reading. Once
+you have a suspect, chase it to a verdict, then file it (report_finding, with an honest confidence)
+or post it as a lead and move on. You'll be told as your turns run out. Call finish when you're done.`;
 
 const SYSTEM = `You are a careful debugger working in a sandbox on a C repository at ${REPO}.
 Someone reported a problem. Find its root cause, fix it with the smallest change, and prove the fix.
@@ -607,6 +642,12 @@ let failures = 0;
 // Replies that got stuck repeating themselves.
 let loops = 0;
 for (; turns < config.max_turns && !verified && done === false; turns++) {
+  const note = budgetNote(config.max_turns - turns);
+  if (note) {
+    trace({ event: "budget", note });
+    log(`### Budget\n\n${note}`);
+    messages.push({ role: "user", content: note });
+  }
   let message;
   try {
     message = await ask();

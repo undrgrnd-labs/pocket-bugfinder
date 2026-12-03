@@ -23,8 +23,12 @@
 //! draws with ASCII marks and 16 colours, since the console font has little
 //! beyond box drawing; `--console` or `--rich` overrides that.
 //!
-//! A hunt needs OPENROUTER_API_KEY, in the environment or a `.env` in this
-//! directory or above, and `git` and Binaryen's `wasm-opt` on `PATH`. See
+//! `--endpoint url` sends the hunters' model calls to another OpenAI-compatible
+//! chat completions URL instead of OpenRouter's; `--providers` and `--quant`
+//! don't apply there, and its key comes from BUGFINDER_API_KEY.
+//!
+//! A hunt needs OPENROUTER_API_KEY (or BUGFINDER_API_KEY with `--endpoint`),
+//! in the environment or a `.env` in this directory or above, and `git` and Binaryen's `wasm-opt` on `PATH`. See
 //! `src/lib.rs` for what a hunt does, and `scripts/make-sample.sh` and
 //! `scripts/fetch-linux.sh` for repositories to try it on.
 
@@ -40,7 +44,7 @@ use serde_json::{Map, Value, json};
 
 const OPENROUTER: &str = "https://openrouter.ai/api/v1/chat/completions";
 const USAGE: &str = "usage: pocket-bugfinder <repo> \"<what's wrong>\" \
-                     [--agents N] [--model M] [--turns N] [--ref R] [--audit] [--spread dirs] [--prompt-file f] [--quiet] [--providers a,b|any] [--quant q|any] [--tui] [--console|--rich]\n       \
+                     [--agents N] [--model M] [--turns N] [--ref R] [--audit] [--spread dirs] [--prompt-file f] [--quiet] [--providers a,b|any] [--quant q|any] [--endpoint url] [--tui] [--console|--rich]\n       \
                      pocket-bugfinder watch <run-dir> [--speed N] [--from-start] [--console|--rich]";
 
 fn usage(problem: impl std::fmt::Display) -> ! {
@@ -63,6 +67,8 @@ struct Args {
   providers: String,
   /// The only quantization to accept, or `any`.
   quant: String,
+  /// The chat completions URL the hunters' model calls go to.
+  endpoint: String,
   tui: bool,
   view: ui::Options,
 }
@@ -84,6 +90,7 @@ impl Args {
       // of the standard one), then the standard one, then any other fp8.
       providers: "deepinfra/fp8/flex,deepinfra/fp8".to_owned(),
       quant: "fp8".to_owned(),
+      endpoint: OPENROUTER.to_owned(),
       tui: false,
       view: ui::Options::default(),
     };
@@ -106,6 +113,7 @@ impl Args {
         "--rich" => parsed.view.console = false,
         "--providers" => parsed.providers = value(),
         "--quant" => parsed.quant = value(),
+        "--endpoint" => parsed.endpoint = value(),
         "--prompt-file" => {
           let path = value();
           let text = std::fs::read_to_string(&path)
@@ -152,15 +160,45 @@ fn number(flag: &str, value: &str) -> usize {
     .unwrap_or_else(|_| usage(format!("{flag} needs a number, not {value}")))
 }
 
-fn key() -> Option<String> {
-  if let Ok(key) = std::env::var("OPENROUTER_API_KEY") {
+impl Args {
+  fn openrouter(&self) -> bool {
+    self.endpoint == OPENROUTER
+  }
+
+  /// The variable the endpoint's key is in.
+  fn key_name(&self) -> &'static str {
+    if self.openrouter() {
+      "OPENROUTER_API_KEY"
+    } else {
+      "BUGFINDER_API_KEY"
+    }
+  }
+
+  /// The endpoint's origin, with a trailing `/`: where the key may go.
+  fn origin(&self) -> String {
+    let (scheme, rest) = self
+      .endpoint
+      .split_once("://")
+      .unwrap_or_else(|| usage(format!("--endpoint {}: not a URL", self.endpoint)));
+    let host = rest.split('/').next().unwrap_or(rest);
+    format!("{scheme}://{host}/")
+  }
+}
+
+/// `name` from the environment, or from a `.env` here or above.
+fn key(name: &str) -> Option<String> {
+  if let Ok(key) = std::env::var(name) {
     return Some(key);
   }
   let mut dir = std::env::current_dir().ok()?;
   loop {
     if let Ok(text) = std::fs::read_to_string(dir.join(".env")) {
       for line in text.lines() {
-        if let Some(value) = line.trim().strip_prefix("OPENROUTER_API_KEY=") {
+        let value = line
+          .trim()
+          .strip_prefix(name)
+          .and_then(|line| line.strip_prefix('='));
+        if let Some(value) = value {
           return Some(value.trim().trim_matches('"').to_owned());
         }
       }
@@ -202,11 +240,14 @@ fn watch(args: impl Iterator<Item = String>) {
   }
 }
 
-/// The network hunter `id` gets: OpenRouter only, with the key added on the
-/// host, and the model and routing pinned whatever the guest asks for.
-fn openrouter(http: &pocket_http::Http, args: &Args, id: usize) -> pocket_http::Http {
+/// The network hunter `id` gets: the model endpoint only, with the key added
+/// on the host, and the model and routing pinned whatever the guest asks for.
+/// The agent always asks OpenRouter; with `--endpoint` the call goes there
+/// instead, without OpenRouter's own fields.
+fn model_network(http: &pocket_http::Http, args: &Args, id: usize) -> pocket_http::Http {
   let model = args.model.clone();
   let routing = args.routing();
+  let endpoint = (!args.openrouter()).then(|| args.endpoint.clone());
   http
     .caller(format!("hunter-{id}"))
     .rewrite(move |request: &mut FetchRequest| {
@@ -217,7 +258,10 @@ fn openrouter(http: &pocket_http::Http, args: &Args, id: usize) -> pocket_http::
       // And where it runs: the guest can't route around the pin either.
       if let Some(object) = body.as_object_mut() {
         object.remove("provider");
-        if !routing.is_empty() {
+        if let Some(endpoint) = &endpoint {
+          object.remove("usage");
+          request.url.clone_from(endpoint);
+        } else if !routing.is_empty() {
           object.insert("provider".to_owned(), Value::Object(routing.clone()));
         }
       }
@@ -234,8 +278,8 @@ fn main() {
     return watch(args);
   }
   let args = Args::parse(args);
-  let key = key().unwrap_or_else(|| {
-    eprintln!("set OPENROUTER_API_KEY (or put it in .env)");
+  let key = key(args.key_name()).unwrap_or_else(|| {
+    eprintln!("set {} (or put it in .env)", args.key_name());
     exit(2)
   });
 
@@ -285,12 +329,8 @@ fn main() {
   .unwrap_or_else(|error| panic!("hunt.json: {error}"));
 
   let http = pocket_http::Http::builder()
-    .allow(OPENROUTER)
-    .header(
-      "https://openrouter.ai/",
-      "authorization",
-      format!("Bearer {key}"),
-    )
+    .allow(&args.endpoint)
+    .header(&args.origin(), "authorization", format!("Bearer {key}"))
     .concurrency(32)
     .timeout(Duration::from_secs(180))
     .build();
@@ -310,23 +350,28 @@ fn main() {
     })
   });
   if !args.tui {
-    println!(
-      "Model {}, providers {}, quantization {}",
-      args.model, args.providers, args.quant
-    );
+    if args.openrouter() {
+      println!(
+        "Model {}, providers {}, quantization {}",
+        args.model, args.providers, args.quant
+      );
+    } else {
+      println!("Model {} at {}", args.model, args.endpoint);
+    }
     println!(
       "Logs in {0}; follow every tool call with: tail -f {0}/stream.log",
       hunt.run_dir.display()
     );
   }
   let began = Instant::now();
-  let hunters = run(&hunt, |id| openrouter(&http, &args, id)).unwrap_or_else(|error| {
-    if args.tui {
-      ratatui::restore();
-    }
-    eprintln!("hunt failed: {error}");
-    exit(1)
-  });
+  let hunters =
+    run(&hunt, |id| model_network(&http, &args, id)).unwrap_or_else(|error| {
+      if args.tui {
+        ratatui::restore();
+      }
+      eprintln!("hunt failed: {error}");
+      exit(1)
+    });
   // The summary waits for the view to close.
   if let Some(view) = view {
     match view.join() {

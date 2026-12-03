@@ -1,0 +1,5 @@
+Find a bug in Linux's FAT driver, fs/fat, that a crafted or corrupted filesystem image triggers, where mounting it and then using it normally (reading, writing, creating, deleting) damages data elsewhere on the volume: a write lands in a cluster another file owns, a free-space count or cluster chain is trusted and leads to a cluster being handed out twice, or a loop or bad link in a chain causes truncation of an unrelated file.
+
+Look at what fat_fill_super trusts from the boot sector and FSINFO (cluster counts, FAT size, the free count and next-free hint), how fat_ent_read and fat_get_cluster follow chains (loops, links outside the volume, links to cluster 0 or 1), fat_count_free_clusters, the cluster cache (fat_cache), and directory entries whose start cluster or size don't match their chain.
+
+For each finding, say which on-disk values trigger it, the code path from mount or the syscall, the line that goes wrong, and what data is lost. Say whether the driver could have caught the bad value with a check it already has nearby.

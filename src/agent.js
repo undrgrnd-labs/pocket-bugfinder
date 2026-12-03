@@ -510,30 +510,33 @@ const others = (() => {
   return count === 1 ? "One other hunter" : `${count} other hunters`;
 })();
 
-// What a hunter is told at points in its turn budget, by turns left.
+// What a hunter is told about its turn budget before a turn, by turns left:
+// how many it has, every 10 turns; to hurry with 10 left; and, auditing, to
+// decide on its suspect at halfway.
 function budgetNote(left) {
   const total = config.max_turns;
-  if (AUDIT) {
-    if (left === Math.floor(total / 2) && total >= 20) {
-      return (
-        `Halfway: ${left} turns left. If you have a suspect, stop reading around it and decide: ` +
-        `file it with report_finding (low or medium confidence is fine if the scenario is concrete) ` +
-        `or post it as a lead with post_note. Then pick the next one.`
-      );
-    }
-    if (left === Math.min(10, Math.floor(total / 4)) && total >= 12) {
-      return (
-        `${left} turns left. Don't start anything new. File what you have now with report_finding ` +
-        `(say how sure you are in confidence), post leads you couldn't finish with post_note, ` +
-        `then call finish with your notes. A hunt that ends with nothing filed loses everything you read.`
-      );
-    }
-    return null;
+  const used = total - left;
+  const hurry = left === 10 && total > 10;
+  const halfway = AUDIT && left === Math.floor(total / 2) && total >= 20;
+  const tick = used > 0 && used % 10 === 0;
+  if (!hurry && !halfway && !tick) return null;
+  const count = `${left} turns left (${used} of ${total} used).`;
+  if (hurry) {
+    return AUDIT
+      ? `${count} Hurry up: don't start anything new. File what you have now with report_finding ` +
+          `(say how sure you are in confidence), post leads you couldn't finish with post_note, ` +
+          `then call finish with your notes. A hunt that ends with nothing filed loses everything you read.`
+      : `${count} Hurry up: get your fix in and call report with a check that fails before it ` +
+          `and passes after.`;
   }
-  if (left === Math.min(5, Math.floor(total / 4)) && total >= 8) {
-    return `${left} turns left. Get your fix in and call report with a check that fails before it and passes after.`;
+  if (halfway) {
+    return (
+      `${count} Halfway: if you have a suspect, stop reading around it and decide: file it with ` +
+      `report_finding (low or medium confidence is fine if the scenario is concrete) or post it ` +
+      `as a lead with post_note. Then pick the next one.`
+    );
   }
-  return null;
+  return count;
 }
 
 const AUDIT_SYSTEM = `You are an expert reviewer auditing a C code base at ${REPO} in a sandbox.

@@ -410,7 +410,7 @@ fn auditors_are_told_as_their_turns_run_out() {
   let networks: Vec<Scripted> = (0..3)
     .map(|_| {
       Scripted::new(
-        (0..20)
+        (0..30)
           .map(|_| calls(&[("read_file", json!({ "path": "src/words.c" }))]))
           .collect(),
       )
@@ -424,7 +424,7 @@ fn auditors_are_told_as_their_turns_run_out() {
     prompt: "Find a bug".to_owned(),
     agents: 3,
     live: false,
-    max_turns: 20,
+    max_turns: 30,
     run_dir: scratch.path().join("run"),
     run_id: "test".to_owned(),
   };
@@ -460,8 +460,22 @@ fn auditors_are_told_as_their_turns_run_out() {
     }
     turns
   };
-  assert_eq!(after("Halfway: 10 turns left."), vec![10]);
-  assert_eq!(after("5 turns left."), vec![15]);
+  // Every 10 turns a count; at halfway (15 of 30) the nudge to decide; with
+  // 10 left the hurry.
+  assert_eq!(after("20 turns left (10 of 30 used)."), vec![10]);
+  assert_eq!(after("15 turns left (15 of 30 used). Halfway"), vec![15]);
+  assert_eq!(after("10 turns left (20 of 30 used). Hurry up"), vec![20]);
+  assert_eq!(after("turns left").len(), 0);
+  let notes = messages
+    .iter()
+    .filter(|m| {
+      m["role"] == "user"
+        && m["content"]
+          .as_str()
+          .is_some_and(|t| t.contains(" turns left ("))
+    })
+    .count();
+  assert_eq!(notes, 3);
 }
 
 #[test]
